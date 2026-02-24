@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>MINF — Minimal Interface for Narrative Flow</title>
+<title>MINF</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Courier+Prime:ital,wght@0,400;0,700;1,400&family=DM+Sans:wght@300;400;500&display=swap" rel="stylesheet">
 <style>
@@ -245,18 +245,20 @@
 
   /* Dialogue */
   .block[data-type="dialogue"] {
-    padding: 0 18%;
+    max-width: 380px;
+    margin: 0 auto;
+    padding: 0;
     text-align: left;
-    margin: 0;
     color: var(--text);
   }
 
   /* Parenthetical */
   .block[data-type="parenthetical"] {
-    padding: 0 22%;
+    max-width: 280px;
+    margin: 0 auto;
+    padding: 0;
     font-style: italic;
     color: var(--muted);
-    margin: 0;
     text-align: left;
   }
 
@@ -271,8 +273,9 @@
     font-size: 12px;
   }
 
-  /* Tab type hint */
-  .type-hint {
+  /* Tab type hint — CSS ::after, sem span no DOM */
+  .block::after {
+    content: attr(data-label);
     position: absolute;
     right: -90px;
     top: 50%;
@@ -287,7 +290,7 @@
     white-space: nowrap;
   }
 
-  .block:focus .type-hint { color: var(--border); }
+  .block:focus::after { color: var(--border); }
 
   /* ── TITLE BLOCK ── */
   #title-section {
@@ -427,7 +430,15 @@
     gap: 8px;
   }
 
-  /* ── SCROLL ── */
+  #save-indicator {
+    font-size: 10px;
+    color: var(--accent);
+    opacity: 0;
+    transition: opacity 0.4s;
+    letter-spacing: 0.04em;
+  }
+
+  #save-indicator.visible { opacity: 1; }
   ::-webkit-scrollbar { width: 4px; }
   ::-webkit-scrollbar-track { background: transparent; }
   ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
@@ -470,10 +481,10 @@
 
   @media (max-width: 700px) {
     #page { padding: 40px 24px; }
-    .block[data-type="dialogue"] { padding: 0 8%; }
-    .block[data-type="parenthetical"] { padding: 0 10%; }
+    .block[data-type="dialogue"] { max-width: 100%; }
+    .block[data-type="parenthetical"] { max-width: 100%; }
     #shortcuts { display: none; }
-    .type-hint { display: none; }
+    .block::after { display: none; }
   }
 </style>
 </head>
@@ -506,6 +517,8 @@
   <span id="element-type-indicator" class="action">ACTION</span>
   <span id="word-count">0 palavras</span>
   <span id="page-count">pág 1</span>
+  <span id="time-estimate">~0 min</span>
+  <span id="save-indicator">salvo ✓</span>
   <span style="flex:1"></span>
   <span style="font-size:10px;">Tab → mudar elemento &nbsp;·&nbsp; Ctrl+F → Flow</span>
 </footer>
@@ -516,6 +529,7 @@
 <!-- SHORTCUTS -->
 <div id="shortcuts">
   <div><kbd>Tab</kbd> mudar elemento</div>
+  <div><kbd>Ctrl+↵</kbd> nova cena</div>
   <div><kbd>Ctrl+F</kbd> flow mode</div>
   <div><kbd>Ctrl+E</kbd> exportar</div>
 </div>
@@ -544,6 +558,18 @@ let flowMode = false;
 let darkMode = false;
 let selectedFormat = 'fountain';
 let lastFocusedBlock = null;
+
+// Modelo de dados em memória — fonte de verdade paralela ao DOM
+let docState = { title: '', author: '', blocks: [] };
+
+function syncStateFromDOM() {
+  docState.title = document.getElementById('script-title').textContent;
+  docState.author = document.getElementById('script-author').textContent;
+  docState.blocks = [];
+  document.querySelectorAll('.block').forEach(b => {
+    docState.blocks.push({ type: b.dataset.type, text: getBlockText(b) });
+  });
+}
 
 // ── ELEMENT TYPES ──
 const TYPES = ['action', 'scene-heading', 'character', 'dialogue', 'parenthetical', 'transition'];
@@ -574,17 +600,21 @@ function detectType(text, prevType) {
     return prevType || 'action';
   }
 
-  // Scene heading: INT. / EXT. / INT/EXT etc.
-  if (/^(int|ext)[\.\s\/]/i.test(trimmed)) return 'scene-heading';
+  // Scene heading: INT. / EXT. / INT./EXT. / I/E / EST.
+  if (/^(int\.?\/ext\.?|int|ext|i\/e|est)\.?[\s\/]/i.test(trimmed)) return 'scene-heading';
 
-  // Transition
-  if (/^(fade\s*(out|in|to\s*black)|cut\s*to|smash\s*cut|dissolve\s*to|match\s*cut)[\.\:]?\s*$/i.test(trimmed)) return 'transition';
+  // Transition: expanded list including Portuguese
+  if (/^(fade\s*(out|in|to(\s*black)?)|cut\s*to(\s*black)?|smash\s*cut|dissolve\s*to|match\s*cut|corte\s*para|corte\s*seco|iris\s*(in|out))[\.\:]?\s*$/i.test(trimmed)) return 'transition';
 
   // Parenthetical: starts with (
   if (trimmed.startsWith('(') && (prevType === 'character' || prevType === 'dialogue' || prevType === 'parenthetical')) return 'parenthetical';
 
-  // Character: all uppercase, no lowercase letters, 2-50 chars
-  const isAllCaps = trimmed === trimmed.toUpperCase() && /[A-ZÁÀÃÂÉÊÍÓÔÕÚÜÇ]/.test(trimmed) && trimmed.length >= 2 && trimmed.length <= 50;
+  // Character: all uppercase, at least 3 chars, not just punctuation/numbers
+  const isAllCaps = trimmed === trimmed.toUpperCase()
+    && /[A-ZÁÀÃÂÉÊÍÓÔÕÚÜÇ]/.test(trimmed)
+    && trimmed.length >= 3
+    && trimmed.length <= 50
+    && !/^\d+$/.test(trimmed); // not just numbers
   if (isAllCaps && prevType !== 'parenthetical') return 'character';
 
   // Dialogue follows character or parenthetical
@@ -598,33 +628,18 @@ function createBlock(type, text, placeholder) {
   const div = document.createElement('div');
   div.className = 'block';
   div.dataset.type = type || 'action';
+  div.dataset.label = TYPE_LABELS[type || 'action']; // used by CSS ::after
   div.contentEditable = 'true';
-  div.spellcheck = true;
+  div.spellcheck = false; // sem sublinhado vermelho
   if (placeholder) div.dataset.placeholder = placeholder;
   if (text) div.textContent = text;
-
-  // Type hint label
-  const hint = document.createElement('span');
-  hint.className = 'type-hint';
-  hint.textContent = TYPE_LABELS[type || 'action'];
-  div.appendChild(hint);
 
   setupBlockEvents(div);
   return div;
 }
 
-function getHint(block) {
-  return block.querySelector('.type-hint');
-}
-
 function getBlockText(block) {
-  // Get text without the hint span
-  let text = '';
-  block.childNodes.forEach(node => {
-    if (node.nodeType === Node.TEXT_NODE) text += node.textContent;
-    else if (node.classList && !node.classList.contains('type-hint')) text += node.textContent;
-  });
-  return text;
+  return block.textContent;
 }
 
 // ── BLOCK EVENTS ──
@@ -633,6 +648,7 @@ function setupBlockEvents(block) {
   block.addEventListener('input', onBlockInput);
   block.addEventListener('focus', onBlockFocus);
   block.addEventListener('blur', onBlockBlur);
+  block.addEventListener('paste', onBlockPaste);
 }
 
 function onBlockFocus(e) {
@@ -651,6 +667,34 @@ function onBlockBlur(e) {
   updateStatusBar(null);
 }
 
+// ── PASTE HANDLER — força texto puro e divide por quebras de linha ──
+function onBlockPaste(e) {
+  e.preventDefault();
+  const text = (e.clipboardData || window.clipboardData).getData('text/plain');
+  const lines = text.split('\n').map(l => l.trimEnd()).filter((l, i, arr) => !(i === arr.length - 1 && l === ''));
+
+  if (lines.length <= 1) {
+    document.execCommand('insertText', false, text.replace(/\n/g, ' '));
+    return;
+  }
+
+  const block = e.currentTarget;
+  // Insere primeira linha no bloco atual
+  document.execCommand('insertText', false, lines[0]);
+
+  // Cria novos blocos para as demais linhas
+  let insertAfter = block;
+  for (let i = 1; i < lines.length; i++) {
+    const newBlock = createBlock('action', lines[i]);
+    insertAfter.after(newBlock);
+    insertAfter = newBlock;
+  }
+
+  insertAfter.focus();
+  placeCaretAtEnd(insertAfter);
+  updateWordCount();
+}
+
 function onBlockInput(e) {
   const block = e.currentTarget;
   const text = getBlockText(block);
@@ -664,25 +708,29 @@ function onBlockInput(e) {
 
   updateWordCount();
   updateStatusBar(block);
+  scheduleSave();
 }
 
 function applyType(block, type) {
   block.dataset.type = type;
-  const hint = getHint(block);
-  if (hint) hint.textContent = TYPE_LABELS[type];
+  block.dataset.label = TYPE_LABELS[type]; // atualiza o ::after
   updateStatusBar(block);
-  
-  // Apply auto-transformations for scene-heading
-  if (type === 'scene-heading') {
-    const sel = window.getSelection();
-    const range = sel.rangeCount ? sel.getRangeAt(0) : null;
-    const offset = range ? range.startOffset : null;
-    // We don't force uppercase in content (CSS handles visual, and we transform in export)
-  }
 }
 
 function onBlockKeydown(e) {
   const block = e.currentTarget;
+
+  // CTRL+ENTER: forçar nova cena (scene-heading)
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+    e.preventDefault();
+    const newBlock = createBlock('scene-heading', '');
+    const next = block.nextElementSibling;
+    if (next) block.parentElement.insertBefore(newBlock, next);
+    else block.parentElement.appendChild(newBlock);
+    newBlock.focus();
+    placeCaretAtEnd(newBlock);
+    return;
+  }
 
   // ENTER: create new block
   if (e.key === 'Enter' && !e.shiftKey) {
@@ -742,22 +790,9 @@ function onBlockKeydown(e) {
 function placeCaretAtEnd(el) {
   const range = document.createRange();
   const sel = window.getSelection();
-  // Find last text node
-  let lastNode = el;
-  while (lastNode.lastChild && lastNode.lastChild.nodeType !== Node.TEXT_NODE) {
-    if (lastNode.lastChild.classList && lastNode.lastChild.classList.contains('type-hint')) break;
-    lastNode = lastNode.lastChild;
-  }
-  // Try setting range before hint span
   try {
-    const hint = el.querySelector('.type-hint');
-    if (hint) {
-      range.setStartBefore(hint);
-      range.collapse(true);
-    } else {
-      range.selectNodeContents(el);
-      range.collapse(false);
-    }
+    range.selectNodeContents(el);
+    range.collapse(false);
     sel.removeAllRanges();
     sel.addRange(range);
   } catch(e) {}
@@ -790,18 +825,35 @@ function updateStatusBar(block) {
 function updateWordCount() {
   const all = document.querySelectorAll('.block');
   let words = 0;
+  let totalLines = 0;
+
+  // Largura de referência para quebra de linha (~65 chars em Courier 12pt)
+  const CHARS_PER_LINE = 65;
+  const LINES_PER_PAGE = 55; // padrão indústria: ~55 linhas por página
+
   all.forEach(b => {
     const t = getBlockText(b).trim();
-    if (t) words += t.split(/\s+/).length;
+    if (!t) { totalLines += 1; return; }
+    words += t.split(/\s+/).length;
+
+    // Estima linhas reais com base no tipo e largura do texto
+    let charsPerLine = CHARS_PER_LINE;
+    const type = b.dataset.type;
+    if (type === 'dialogue') charsPerLine = 35;
+    if (type === 'parenthetical') charsPerLine = 25;
+    if (type === 'character' || type === 'transition') charsPerLine = 40;
+
+    const wrappedLines = Math.max(1, Math.ceil(t.length / charsPerLine));
+    // Margens de tipo (linhas em branco que o formato exige)
+    const marginLines = (type === 'scene-heading' || type === 'character' || type === 'transition') ? 1 : 0;
+    totalLines += wrappedLines + marginLines;
   });
+
   document.getElementById('word-count').textContent = `${words} palavra${words !== 1 ? 's' : ''}`;
 
-  // Rough page count (1 page ≈ 55 lines of 12pt Courier at standard margins)
-  const lineHeight = 1.7 * 13.5; // px
-  const pageHeight = 760; // px approx for content
-  const editorHeight = document.getElementById('editor').offsetHeight;
-  const pages = Math.max(1, Math.ceil(editorHeight / pageHeight));
+  const pages = Math.max(1, Math.ceil(totalLines / LINES_PER_PAGE));
   document.getElementById('page-count').textContent = `pág ${pages}`;
+  document.getElementById('time-estimate').textContent = `~${pages}min`;
 }
 
 // ── FLOW MODE ──
@@ -821,6 +873,7 @@ function toggleFlowMode() {
 document.getElementById('btn-dark').addEventListener('click', () => {
   darkMode = !darkMode;
   document.body.classList.toggle('dark', darkMode);
+  localStorage.setItem('minf-dark', darkMode);
 });
 
 // ── KEYBOARD SHORTCUTS ──
@@ -1005,23 +1058,63 @@ document.getElementById('btn-download').addEventListener('click', () => {
 
 function printAsPDF() {
   const title = document.getElementById('script-title').textContent || 'Untitled';
-  const content = buildTxt();
+  const author = document.getElementById('script-author').textContent || '';
+
+  const styleMap = {
+    'scene-heading': 'font-weight:bold;text-transform:uppercase;margin-top:2em;margin-bottom:0.5em;border-bottom:1px solid #ccc;padding-bottom:2px;',
+    'action': 'margin-bottom:1em;',
+    'character': 'text-transform:uppercase;text-align:center;margin-top:1.5em;margin-bottom:0;font-weight:bold;',
+    'dialogue': 'max-width:300px;margin:0 auto;',
+    'parenthetical': 'max-width:220px;margin:0 auto;font-style:italic;',
+    'transition': 'text-align:right;text-transform:uppercase;font-weight:bold;margin:1em 0;'
+  };
+
+  let blocksHtml = '';
+  document.querySelectorAll('.block').forEach(block => {
+    const type = block.dataset.type;
+    const text = getBlockText(block).trim();
+    if (!text) { blocksHtml += '<div style="margin:0.5em 0;">&nbsp;</div>'; return; }
+    const style = styleMap[type] || 'margin-bottom:1em;';
+    const displayText = (type === 'parenthetical' && !text.startsWith('(')) ? `(${text})` : text;
+    blocksHtml += `<div style="${style}">${displayText.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}</div>\n`;
+  });
+
   const win = window.open('', '_blank');
   win.document.write(`<!DOCTYPE html><html><head><title>${title}</title>
+  <link href="https://fonts.googleapis.com/css2?family=Courier+Prime:wght@400;700&display=swap" rel="stylesheet">
   <style>
-    body { font-family: 'Courier Prime', Courier, monospace; font-size: 12pt; margin: 1in 1in 1in 1.5in; line-height: 1.0; white-space: pre; }
-    @page { size: letter; margin: 1in; }
-    @media print { body { margin: 0; } }
+    body { font-family: 'Courier Prime', Courier, monospace; font-size: 12pt; margin: 1in 1.5in 1in 1.5in; line-height: 1.5; color: #000; }
+    @page { size: letter; margin: 0; }
+    @media print { body { margin: 1in 1.5in 1in 1.5in; } }
+    .title-page { text-align: center; margin-bottom: 4em; padding-top: 6em; }
   </style>
-  <link href="https://fonts.googleapis.com/css2?family=Courier+Prime&display=swap" rel="stylesheet">
-  </head><body>${content.replace(/</g,'&lt;')}</body></html>`);
+  </head><body>
+  <div class="title-page">
+    <div style="font-size:14pt;font-weight:bold;">${title.toUpperCase().replace(/&/g,'&amp;').replace(/</g,'&lt;')}</div>
+    ${author ? `<div style="margin-top:1em;">Written by ${author.replace(/&/g,'&amp;').replace(/</g,'&lt;')}</div>` : ''}
+  </div>
+  ${blocksHtml}
+  </body></html>`);
   win.document.close();
-  setTimeout(() => { win.print(); }, 800);
+  setTimeout(() => { win.print(); }, 900);
+}
+
+// ── DEBOUNCE PARA AUTO-SAVE ──
+let saveTimeout;
+function scheduleSave() {
+  clearTimeout(saveTimeout);
+  saveTimeout = setTimeout(saveContent, 800);
 }
 
 // ── INITIALIZE EDITOR ──
 function initEditor() {
   const editor = document.getElementById('editor');
+
+  // Restaura dark mode salvo
+  if (localStorage.getItem('minf-dark') === 'true') {
+    darkMode = true;
+    document.body.classList.add('dark');
+  }
 
   // Start with one empty action block
   const firstBlock = createBlock('action', '', 'Comece a escrever... (INT. ou EXT. para uma cena)');
@@ -1030,7 +1123,7 @@ function initEditor() {
   // Demo content
   const demo = [
     { type: 'scene-heading', text: 'INT. APARTAMENTO — NOITE' },
-    { type: 'action', text: 'A sala está vazia. Luz fraca entra pela janela entreabrerta.' },
+    { type: 'action', text: 'A sala está vazia. Luz fraca entra pela janela entreaberta.' },
     { type: 'character', text: 'LUCAS' },
     { type: 'parenthetical', text: '(olhando para o teto)' },
     { type: 'dialogue', text: 'Eu sabia que isso ia acontecer. Sempre soube.' },
@@ -1064,9 +1157,6 @@ function initEditor() {
     });
   }
 
-  // Auto-save
-  setInterval(saveContent, 3000);
-
   // Focus first block
   setTimeout(() => {
     const firstBlock = editor.querySelector('.block');
@@ -1076,21 +1166,20 @@ function initEditor() {
 }
 
 function saveContent() {
-  const blocks = [];
-  document.querySelectorAll('.block').forEach(b => {
-    blocks.push({ type: b.dataset.type, text: getBlockText(b) });
-  });
-  const data = {
-    title: document.getElementById('script-title').textContent,
-    author: document.getElementById('script-author').textContent,
-    blocks
-  };
-  try { localStorage.setItem('minf-content', JSON.stringify(data)); } catch(e) {}
+  syncStateFromDOM();
+  try {
+    localStorage.setItem('minf-content', JSON.stringify(docState));
+    // Feedback visual
+    const indicator = document.getElementById('save-indicator');
+    indicator.classList.add('visible');
+    clearTimeout(indicator._hideTimeout);
+    indicator._hideTimeout = setTimeout(() => indicator.classList.remove('visible'), 1800);
+  } catch(e) {}
 }
 
 // Also save on title/author change
-document.getElementById('script-title').addEventListener('input', saveContent);
-document.getElementById('script-author').addEventListener('input', saveContent);
+document.getElementById('script-title').addEventListener('input', scheduleSave);
+document.getElementById('script-author').addEventListener('input', scheduleSave);
 
 // Click on empty editor area to focus last block or create new
 document.getElementById('page').addEventListener('click', e => {
